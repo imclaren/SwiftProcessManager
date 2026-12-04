@@ -70,54 +70,73 @@ public class ProcessManager: ObservableObject {
         self.addArgument(key, value: ProcessInfo.processInfo.processIdentifier)
     }
     
+    /// The pause, in seconds, before a binary is restarted when RunProces is called with withRetry.
+    public static let defaultRetryDelay: TimeInterval = 1
+
     /// Run the bundled binary.
     /// - Parameters:
     ///   - binName: The name of the bundled binary to run.
-    ///   - withRetry: Restart the binary if it exits.
-    ///   - standardOutput: Send the standard output to the provided function.
-    ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits.
+    ///   - withRetry: Restart the binary if it exits or cannot start.
+    ///   - retryDelay: The pause, in seconds, before each restart.
+    ///   - standardOutput: Send the standard output to the provided function. It is never called with an empty string.
+    ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits. The Error is nil when the binary ran and exited, whatever its exit status.
+    ///   - taskTermination: Send the exit status and the termination reason to the provided function each time the binary exits after it has run.
     public func RunProces(
         binName: String,
         withRetry: Bool = false,
+        retryDelay: TimeInterval = ProcessManager.defaultRetryDelay,
         standardOutput: @escaping (String) -> Void  = { _ in },
-        taskExitNotification: @escaping (Error?) -> Void  = { _ in }
+        taskExitNotification: @escaping (Error?) -> Void  = { _ in },
+        taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
     ) async {
         await RunProces(
             binURL: Bundle.main.url(forResource: binName, withExtension: nil),
             withRetry: withRetry,
+            retryDelay: retryDelay,
             standardOutput: standardOutput,
-            taskExitNotification: taskExitNotification
+            taskExitNotification: taskExitNotification,
+            taskTermination: taskTermination
         )
     }
     
     /// Run the bundled binary.
     /// - Parameters:
     ///   - binURL: The URL? of the bundled binary to run.
-    ///   - withRetry: Restart the binary if it exits.
-    ///   - standardOutput: Send the standard output to the provided function.
-    ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits.
+    ///   - withRetry: Restart the binary if it exits or cannot start.
+    ///   - retryDelay: The pause, in seconds, before each restart.
+    ///   - standardOutput: Send the standard output to the provided function. It is never called with an empty string.
+    ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits. The Error is nil when the binary ran and exited, whatever its exit status.
+    ///   - taskTermination: Send the exit status and the termination reason to the provided function each time the binary exits after it has run.
     public func RunProces(
         binURL: URL?,
         withRetry: Bool = false,
+        retryDelay: TimeInterval = ProcessManager.defaultRetryDelay,
         standardOutput: @escaping (String) -> Void  = { _ in },
-        taskExitNotification: @escaping (Error?) -> Void  = { _ in }
+        taskExitNotification: @escaping (Error?) -> Void  = { _ in },
+        taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
      ) async {
-        var done = false
-        
-        while !done {
-            if self.isCancelled {
-                done = true
-                continue
+        var isFirstRun = true
+        while !self.isCancelled {
+            if !isFirstRun {
+                if !withRetry {
+                    return
+                }
+
+                // Pause before a restart, so that a binary which cannot start or which exits at once is not restarted in a tight loop.
+                if retryDelay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
+                }
+                if self.isCancelled {
+                    return
+                }
             }
-            
-            if !withRetry {
-                done = true
-            }
-            
+            isFirstRun = false
+
             self.runTask(
                 binURL: binURL,
                 standardOutput: standardOutput,
-                taskExitNotification: taskExitNotification
+                taskExitNotification: taskExitNotification,
+                taskTermination: taskTermination
             )
         }
     }
@@ -125,14 +144,21 @@ public class ProcessManager: ObservableObject {
     private func runTask(
         binURL: URL?,
         standardOutput: @escaping (String) -> Void  = { _ in },
-        taskExitNotification: @escaping (Error?) -> Void  = { _ in }
-        
+        taskExitNotification: @escaping (Error?) -> Void  = { _ in },
+        taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
     ) {
         // Stream output to results
         let pipe = Pipe()
         let outHandle = pipe.fileHandleForReading
-        outHandle.readabilityHandler = { pipe in
-            if let line = String(data: pipe.availableData, encoding: .utf8) {
+        outHandle.readabilityHandler = { handle in
+            let data = handle.availableData
+
+            // Empty data means the end of the output. Remove the handler, which would otherwise be called again and again.
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if let line = String(data: data, encoding: .utf8) {
                 standardOutput(line)
             }
         }
@@ -146,7 +172,12 @@ public class ProcessManager: ObservableObject {
         
         // Create process
         self.task = Process()
-        defer { self.task.terminate() }
+        // Terminate only a running process. Process raises an exception for a process that has not been launched, as when the binary cannot start.
+        defer {
+            if self.task.isRunning {
+                self.task.terminate()
+            }
+        }
         
         // Redirect stdout to our pipe
         self.task.standardOutput = pipe
@@ -167,7 +198,10 @@ public class ProcessManager: ObservableObject {
         
         // Wait until done
         self.task.waitUntilExit()
+        let status = self.task.terminationStatus
+        let reason = self.task.terminationReason
         DispatchQueue.main.async {
+            taskTermination(status, reason)
             taskExitNotification(nil)
         }
     }

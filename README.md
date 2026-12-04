@@ -19,8 +19,12 @@ exits until `cancel` is called.
   `-key=value`.
 - `addPIDAsArgument` adds the app's process identifier in the form
   `-key=PID`, so that the binary can exit when the app exits.
-- `RunProces` runs the binary and calls `standardOutput` with its output
-  and `taskExitNotification` each time it exits.
+- `RunProces` runs the binary and calls `standardOutput` with its output,
+  `taskExitNotification` each time it exits or cannot start, and
+  `taskTermination` with the exit status and the termination reason each
+  time it exits after it has run. With `withRetry`, it waits `retryDelay`
+  seconds (one second unless set) before each restart, so a binary that
+  cannot start or that exits at once is not restarted in a tight loop.
 - `terminateCurrentTask` stops the running binary. With `withRetry`, the
   binary then starts again.
 - `cancel` stops the binary and prevents any restart.
@@ -52,8 +56,7 @@ Do not use it in these cases:
 
 - **iOS or another platform without `Process`.** `ProcessManager` and
   `ExitAppIfAlreadyOpen` are compiled only on macOS.
-- **The app needs the exit status or standard error.** The package does
-  not report the exit status, and it does not capture standard error.
+- **The app needs standard error.** The package does not capture it.
 - **The binary runs briefly and its output must be read whole.** Use
   `Process` directly, and read the output after the binary exits.
 
@@ -97,6 +100,9 @@ await processManager.RunProces(
             processManager.cancel()
             print(err)
         }
+    },
+    taskTermination: { status, reason in
+        print("The binary exited with status \(status).")
     }
 )
 ```
@@ -111,8 +117,9 @@ Run the tests with the following command.
 
     swift test
 
-The package has one test, which is empty, so the command checks only that
-the package and its test target build.
+The tests run `/bin/sh` to check the output and the exit status, and run
+a binary that does not exist to check that restarts pause and that
+`cancel` stops them.
 
 ## Limitations
 
@@ -120,21 +127,12 @@ the package and its test target build.
   `waitUntilExit`, so the thread that runs it, which is one of Swift's
   shared threads when it is called from a task, is held for as long as the
   binary runs.
-- **Restarts have no delay.** With `withRetry`, the binary starts again as
-  soon as it exits. If it cannot be started, for example because the URL is
-  `nil` or the file is not executable, `RunProces` calls
-  `taskExitNotification` with the error and tries again at once, in a loop
-  with no pause, until `cancel` is called.
 - **Output arrives in chunks, not lines.** `standardOutput` receives
   whatever the pipe holds, which can be part of a line or several lines.
-  After the binary exits, it also receives empty strings until the pipe is
-  closed. In a test with `/bin/echo`, it received between 50 and 88 empty
-  strings after the one line of output.
-- **The exit status is not reported.** `taskExitNotification` receives
-  `nil` whenever the binary exits after it has started, whatever its exit
-  status. It receives an error only when the binary cannot be started. It
-  is called on the main queue after an exit, and on the calling thread
-  when the binary cannot be started.
+  It is never called with an empty string.
+- **`taskExitNotification` is called on different queues.** It is called
+  on the main queue after an exit, and on the calling thread when the
+  binary cannot be started.
 - **Standard error is not captured.** The binary inherits the app's
   standard error.
 - **A cancelled manager cannot run again.** `cancel` cannot be undone, so a
