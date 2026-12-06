@@ -8,15 +8,19 @@ exit, and can restart the binary whenever it exits. It also provides three
 helpers for apps that run such a binary. They check for a free TCP port,
 give the machine's architecture, and terminate a second copy of the app.
 
+> **Designed for macOS 12, for older Intel Macs that cannot be upgraded
+> past it.** Apple ended macOS updates for many Intel Macs at macOS 12. The
+> package requires macOS 10.15 or later, so it runs there. It carries the key with which
+> [imclaren/SwiftPollManager](https://github.com/imclaren/SwiftPollManager)
+> encrypts its messages to the binary over the binary's standard input, so
+> that the key never appears among the binary's arguments. It has no
+> cryptography of its own.
+>
 > **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
 > vero's native front end talks to its Go worker over a pipe, so the
-> messages never leave the two processes and need no encryption.
->
-> This package is maintained as an example of how a SwiftUI app and a Go
-> program can encrypt their messages post-quantum on macOS 12, for older
-> Macs that cannot update further. It has no cryptography of its own. For
-> [imclaren/SwiftPollManager](https://github.com/imclaren/SwiftPollManager),
-> it carries the key to the binary over the binary's standard input.
+> messages never leave the two processes and need no encryption. This
+> package is maintained as part of an example of post-quantum encryption
+> between a SwiftUI app and a Go program on macOS 12.
 
 ## Purpose
 
