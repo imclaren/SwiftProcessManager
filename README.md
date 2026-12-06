@@ -187,9 +187,6 @@ app with `SIGPIPE`.
   binds the port on all interfaces, listens, and closes it. Another program
   can take the port between the check and the binary's use of it.
   `RandomOpenPort` loops without end if no port in the range is free.
-- **The package has been tested only on macOS 27 on Apple silicon.** It
-  has not been run on macOS 12 or on an Intel Mac, which are the systems
-  for which SwiftPollManager uses it.
 - **`ExitAppIfAlreadyOpen` needs a bundle identifier.** It stops the
   program with a forced unwrapping error when `Bundle.main` has no bundle
   identifier, as in a command-line tool.
