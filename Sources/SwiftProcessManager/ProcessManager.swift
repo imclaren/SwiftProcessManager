@@ -78,6 +78,7 @@ public class ProcessManager: ObservableObject {
     ///   - binName: The name of the bundled binary to run.
     ///   - withRetry: Restart the binary if it exits or cannot start.
     ///   - retryDelay: The pause, in seconds, before each restart.
+    ///   - standardInput: Data that is written to the binary's standard input each time the binary starts, after which the standard input is closed. The binary reads the data and then end of file. When it is nil, the binary inherits the app's standard input.
     ///   - standardOutput: Send the standard output to the provided function. It is never called with an empty string.
     ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits. The Error is nil when the binary ran and exited, whatever its exit status.
     ///   - taskTermination: Send the exit status and the termination reason to the provided function each time the binary exits after it has run.
@@ -85,6 +86,7 @@ public class ProcessManager: ObservableObject {
         binName: String,
         withRetry: Bool = false,
         retryDelay: TimeInterval = ProcessManager.defaultRetryDelay,
+        standardInput: Data? = nil,
         standardOutput: @escaping (String) -> Void  = { _ in },
         taskExitNotification: @escaping (Error?) -> Void  = { _ in },
         taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
@@ -93,6 +95,7 @@ public class ProcessManager: ObservableObject {
             binURL: Bundle.main.url(forResource: binName, withExtension: nil),
             withRetry: withRetry,
             retryDelay: retryDelay,
+            standardInput: standardInput,
             standardOutput: standardOutput,
             taskExitNotification: taskExitNotification,
             taskTermination: taskTermination
@@ -104,6 +107,7 @@ public class ProcessManager: ObservableObject {
     ///   - binURL: The URL? of the bundled binary to run.
     ///   - withRetry: Restart the binary if it exits or cannot start.
     ///   - retryDelay: The pause, in seconds, before each restart.
+    ///   - standardInput: Data that is written to the binary's standard input each time the binary starts, after which the standard input is closed. The binary reads the data and then end of file. When it is nil, the binary inherits the app's standard input.
     ///   - standardOutput: Send the standard output to the provided function. It is never called with an empty string.
     ///   - taskExitNotification: Send an Error? to the provided function each time the binary exits. The Error is nil when the binary ran and exited, whatever its exit status.
     ///   - taskTermination: Send the exit status and the termination reason to the provided function each time the binary exits after it has run.
@@ -111,6 +115,7 @@ public class ProcessManager: ObservableObject {
         binURL: URL?,
         withRetry: Bool = false,
         retryDelay: TimeInterval = ProcessManager.defaultRetryDelay,
+        standardInput: Data? = nil,
         standardOutput: @escaping (String) -> Void  = { _ in },
         taskExitNotification: @escaping (Error?) -> Void  = { _ in },
         taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
@@ -134,6 +139,7 @@ public class ProcessManager: ObservableObject {
 
             self.runTask(
                 binURL: binURL,
+                standardInput: standardInput,
                 standardOutput: standardOutput,
                 taskExitNotification: taskExitNotification,
                 taskTermination: taskTermination
@@ -143,6 +149,7 @@ public class ProcessManager: ObservableObject {
     
     private func runTask(
         binURL: URL?,
+        standardInput: Data? = nil,
         standardOutput: @escaping (String) -> Void  = { _ in },
         taskExitNotification: @escaping (Error?) -> Void  = { _ in },
         taskTermination: @escaping (Int32, Process.TerminationReason) -> Void = { _, _ in }
@@ -187,13 +194,25 @@ public class ProcessManager: ObservableObject {
         }
         self.task.executableURL = binURL!
         self.task.arguments = self.arguments
-        
+
+        // Give the binary a pipe as its standard input when there is data to write to it.
+        var inputPipe: Pipe?
+        if standardInput != nil {
+            inputPipe = Pipe()
+            self.task.standardInput = inputPipe
+        }
+
         // Run the task
         do {
             try self.task.run()
         } catch {
             taskExitNotification(error)
             return
+        }
+
+        // Write the data and close the pipe, so that the binary reads the end of the file after the data.
+        if let data = standardInput, let inputPipe = inputPipe {
+            ProcessManager.writeAndClose(data, to: inputPipe.fileHandleForWriting)
         }
         
         // Wait until done
@@ -204,6 +223,37 @@ public class ProcessManager: ObservableObject {
             taskTermination(status, reason)
             taskExitNotification(nil)
         }
+    }
+
+    /// Write data to a file handle, and close the handle.
+    ///
+    /// The write stops without an error when the binary has closed its end of the pipe or has exited, because the exit is reported by RunProces.
+    /// - Parameters:
+    ///   - data: The data to write.
+    ///   - handle: The file handle of the write end of a pipe.
+    static func writeAndClose(_ data: Data, to handle: FileHandle) {
+        let fd = handle.fileDescriptor
+
+        // A write to a pipe whose reader has closed it would otherwise raise SIGPIPE, which stops the app.
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            guard var pointer = buffer.baseAddress else {
+                return
+            }
+            var remaining = buffer.count
+            while remaining > 0 {
+                let written = Darwin.write(fd, pointer, remaining)
+                if written < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    return
+                }
+                pointer += written
+                remaining -= written
+            }
+        }
+        try? handle.close()
     }
 }
     

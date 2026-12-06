@@ -2,11 +2,21 @@
 
 SwiftProcessManager is a Swift package for macOS that runs a binary, such
 as a Go program bundled inside an app, with Foundation's `Process`. It
-passes the binary its arguments, sends the binary's standard output to a
-function, reports each exit, and can restart the binary whenever it exits.
-It also provides three helpers for apps that run such a binary: a check
-for a free TCP port, the machine's architecture, and the termination of a
-second copy of the app.
+passes the binary its arguments, can write data to the binary's standard
+input, sends the binary's standard output to a function, reports each
+exit, and can restart the binary whenever it exits. It also provides three
+helpers for apps that run such a binary. They check for a free TCP port,
+give the machine's architecture, and terminate a second copy of the app.
+
+> **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
+> vero's native front end talks to its Go worker over a pipe, so the
+> messages never leave the two processes and need no encryption.
+>
+> This package is maintained as an example of how a SwiftUI app and a Go
+> program can encrypt their messages post-quantum on macOS 12, for older
+> Macs that cannot update further. It has no cryptography of its own. For
+> [imclaren/SwiftPollManager](https://github.com/imclaren/SwiftPollManager),
+> it carries the key to the binary over the binary's standard input.
 
 ## Purpose
 
@@ -19,7 +29,11 @@ exits until `cancel` is called.
   `-key=value`.
 - `addPIDAsArgument` adds the app's process identifier in the form
   `-key=PID`, so that the binary can exit when the app exits.
-- `RunProces` runs the binary and calls `standardOutput` with its output,
+- `RunProces` runs the binary. With `standardInput`, it writes the data
+  given to the binary's standard input each time the binary starts, and
+  then closes the standard input, so that the binary reads the data and
+  then the end of the file. Without it, the binary inherits the app's
+  standard input. `RunProces` calls `standardOutput` with the output,
   `taskExitNotification` each time it exits or cannot start, and
   `taskTermination` with the exit status and the termination reason each
   time it exits after it has run. With `withRetry`, it waits `retryDelay`
@@ -50,7 +64,11 @@ Use it when all of the following are true:
 - the binary should run for as long as the app, and be restarted if it
   stops;
 - the app needs the binary's standard output as text, for example to read
-  a key or a ready message that the binary prints.
+  a ready message that the binary prints.
+
+Use `standardInput` to give the binary a secret, such as a key or a
+token. Other users of the Mac can read a process's arguments with `ps`,
+but they cannot read the data in a pipe between two processes.
 
 Do not use it in these cases:
 
@@ -75,11 +93,14 @@ In `Package.swift`, add the following dependency, and add
 ```
 
 The package declares macOS 10.15 or later and has no dependencies.
+`standardInput` is a new parameter with a default value, so code written
+for earlier versions of the package compiles without change.
 
 ## Usage
 
-The following example runs a bundled binary, restarts it whenever it
-exits, and stops restarting if the binary cannot be started.
+The following example runs a bundled binary, writes a line of JSON to its
+standard input each time it starts, restarts it whenever it exits, and
+stops restarting if the binary cannot be started.
 
 ```swift
 import SwiftProcessManager
@@ -91,6 +112,7 @@ processManager.addArgument("port", value: RandomOpenPort(8001..<9000))
 await processManager.RunProces(
     binURL: Bundle.main.url(forResource: "bundled-binary", withExtension: nil),
     withRetry: true,
+    standardInput: Data("{\"token\":\"secret\"}\n".utf8),
     standardOutput: { output in
         print(output)
     },
@@ -113,13 +135,19 @@ not be restarted.
 
 ## Testing
 
-Run the tests with the following command.
+Build the package and run the tests with the following commands.
 
+    swift build
     swift test
 
 The tests run `/bin/sh` to check the output and the exit status, and run
 a binary that does not exist to check that restarts pause and that
-`cancel` stops them.
+`cancel` stops them. Other tests check that the data given as
+`standardInput` reaches the binary whole, followed by the end of the file,
+including 1 MiB of data, which is larger than the buffer of a pipe. They
+also check that the data is written again on each restart, and that a
+binary which exits without reading its standard input does not stop the
+app with `SIGPIPE`.
 
 ## Limitations
 
@@ -135,6 +163,18 @@ a binary that does not exist to check that restarts pause and that
   binary cannot be started.
 - **Standard error is not captured.** The binary inherits the app's
   standard error.
+- **A binary that does not read its standard input can hold
+  `RunProces`.** `RunProces` writes the data before it waits for the
+  binary, and the write blocks while the pipe is full. When the data is
+  larger than the buffer of the pipe, a binary that neither reads it nor
+  exits holds `RunProces` until `terminateCurrentTask` or `cancel` stops
+  the binary.
+- **Data that the binary does not read is lost without an error.** If the
+  binary closes its standard input or exits before it has read all the
+  data, the rest is discarded, and only the exit is reported.
+- **The standard input is closed after the data.** A binary that reads
+  further commands from its standard input receives the end of the file,
+  so `standardInput` cannot be used for a conversation with the binary.
 - **A cancelled manager cannot run again.** `cancel` cannot be undone, so a
   new `ProcessManager` is needed after it.
 - **Arguments accumulate.** There is no way to remove an argument, and the
